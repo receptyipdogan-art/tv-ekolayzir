@@ -1,0 +1,571 @@
+name: APK
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Proje dosyalarini olustur
+        run: |
+          mkdir -p app/src/main/java/com/tv/eq
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'tveq'
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'com.tv.eq'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.tv.eq'
+                  minSdk 23
+                  targetSdk 33
+                  versionCode 6
+                  versionName '0.6'
+              }
+              compileOptions { encoding 'UTF-8' }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+              <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+              <uses-feature android:name="android.software.leanback" android:required="false"/>
+              <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+              <application android:label="TV Ekolayzir" android:icon="@drawable/icon" android:banner="@drawable/icon">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:screenOrientation="landscape"
+                      android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                          <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".EqService"/>
+                  <service android:name=".Capture" android:foregroundServiceType="mediaProjection"/>
+                  <receiver android:name=".Boot" android:exported="true">
+                      <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter>
+                  </receiver>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/tv/eq/Boot.java <<'EOF'
+          package com.tv.eq;
+          import android.content.*;
+          public class Boot extends BroadcastReceiver {
+              public void onReceive(Context c, Intent i) { EqService.start(c); }
+          }
+          EOF
+
+          cat > app/src/main/java/com/tv/eq/EqService.java <<'EOF'
+          package com.tv.eq;
+          import android.app.*;
+          import android.content.*;
+          import android.os.*;
+
+          public class EqService extends Service {
+              static void start(Context c) {
+                  Intent i = new Intent(c, EqService.class);
+                  if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i);
+                  else c.startService(i);
+              }
+              public IBinder onBind(Intent i) { return null; }
+              public int onStartCommand(Intent i, int flags, int id) {
+                  Notification.Builder b;
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      getSystemService(NotificationManager.class).createNotificationChannel(
+                          new NotificationChannel("eq", "Ekolayzır", NotificationManager.IMPORTANCE_LOW));
+                      b = new Notification.Builder(this, "eq");
+                  } else b = new Notification.Builder(this);
+                  startForeground(1, b.setContentTitle("Ekolayzır çalışıyor")
+                      .setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
+                      .setContentIntent(PendingIntent.getActivity(this, 0,
+                          new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE)).build());
+                  Engine.get(this).apply();
+                  return START_STICKY;
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/tv/eq/Engine.java <<'EOF'
+          package com.tv.eq;
+          import android.content.*;
+          import android.media.*;
+          import android.media.audiofx.*;
+          import android.os.Build;
+          import java.util.Random;
+
+          class Engine {
+              static final int[] F = {25,40,63,100,160,250,400,630,1000,1600,2500,4000,6300,10000,16000};
+              static final String[] PRESETS = {"Düz","Rock","Pop","Caz","Klasik","Dans","Hip Hop","Film","Oyun","Haber"};
+              static final int[][] CURVES = {
+                  {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
+                  {5,5,4,3,1,-1,-2,-1,1,2,3,4,5,5,4},
+                  {-1,0,1,2,3,3,2,1,2,2,2,3,3,2,2},
+                  {3,3,2,2,1,0,-1,-1,0,1,2,2,3,3,3},
+                  {3,3,2,2,1,0,0,0,0,0,1,2,3,3,2},
+                  {6,7,6,4,2,0,-1,0,1,2,3,4,4,3,2},
+                  {7,7,6,5,3,1,0,-1,0,1,1,2,3,3,2},
+                  {5,6,5,3,1,-1,-1,0,2,3,3,2,2,3,3},
+                  {4,4,3,1,0,-1,0,1,2,3,4,5,4,3,2},
+                  {-8,-6,-4,-2,0,1,2,3,4,4,4,3,1,-1,-3}};
+              static final String[] FX = {"Güçlü Bas","Ses Yükseltici","Konuşma Netliği","Gece Modu","Koruma",
+                  "Yankı (test)","360 (test)","Konser (test)"};
+
+              static Engine instance;
+              static Engine get(Context c) {
+                  if (instance == null) instance = new Engine(c.getApplicationContext());
+                  return instance;
+              }
+
+              final SharedPreferences save;
+              final int[] mine = new int[15];
+              final int[] fx = new int[8];
+              Virtualizer virt;
+              float f(int i) { return fx[i] / 100f; }
+              int preset;
+              boolean on;
+              volatile int music;
+              String status = "Sistem sesine bağlandı";
+              DynamicsProcessing dp;
+              Equalizer eq;
+              BassBoost bass;
+              LoudnessEnhancer loud;
+
+              Engine(Context c) {
+                  save = c.getSharedPreferences("eq", 0);
+                  on = save.getBoolean("on", true);
+                  preset = save.getInt("preset", 0);
+                  for (int i = 0; i < 15; i++) mine[i] = save.getInt("b" + i, 0);
+                  for (int i = 0; i < 8; i++) fx[i] = save.getInt("v" + i, i == 4 ? 100 : 0);
+                  if (Build.VERSION.SDK_INT >= 28) {
+                      try {
+                          dp = new DynamicsProcessing(0, 0, new DynamicsProcessing.Config.Builder(
+                              DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                              2, true, 15, false, 0, false, 0, true).build());
+                      } catch (Exception e) { dp = null; }
+                  }
+                  if (dp == null) {
+                      try { eq = new Equalizer(0, 0); }
+                      catch (Exception e) { status = "Bu cihaz sistem ekolayzırına izin vermiyor"; }
+                  }
+                  try { bass = new BassBoost(0, 0); } catch (Exception e) {}
+                  try { loud = new LoudnessEnhancer(0); } catch (Exception e) {}
+                  try { virt = new Virtualizer(0, 0); } catch (Exception e) {}
+              }
+
+              int gain(int i) { return preset < 0 ? mine[i] : CURVES[preset][i]; }
+
+              void apply() {
+                  SharedPreferences.Editor s = save.edit().putBoolean("on", on).putInt("preset", preset);
+                  for (int i = 0; i < 15; i++) s.putInt("b" + i, mine[i]);
+                  for (int i = 0; i < 8; i++) s.putInt("v" + i, fx[i]);
+                  s.apply();
+                  float[] g = new float[15];
+                  float max = 0;
+                  for (int i = 0; i < 15; i++) {
+                      g[i] = gain(i) + (i >= 7 && i <= 11 ? 8 * f(2) : 0) - (i < 4 ? 6 * f(2) : 0) + (i < 5 ? 10 * f(0) : 0);
+                      max = Math.max(max, g[i]);
+                  }
+                  for (int i = 0; i < 15; i++) g[i] -= max * 0.25f * f(4);
+                  try {
+                      if (dp != null) {
+                          for (int i = 0; i < 15; i++) {
+                              float top = i == 14 ? 20000 : (float) Math.sqrt((double) F[i] * F[i + 1]);
+                              dp.setPreEqBandAllChannelsTo(i, new DynamicsProcessing.EqBand(true, top, g[i]));
+                          }
+                          dp.setLimiterAllChannelsTo(new DynamicsProcessing.Limiter(true, fx[3] > 0 || fx[4] > 0, 0, 1f, 60f,
+                              fx[3] > 0 ? 1 + 5 * f(3) : 10f, -1 - 18 * f(3), 8 * f(3)));
+                          dp.setEnabled(on);
+                      } else if (eq != null) {
+                          short[] r = eq.getBandLevelRange();
+                          for (short b = 0; b < eq.getNumberOfBands(); b++) {
+                              double hz = eq.getCenterFreq(b) / 1000.0;
+                              int n = 0;
+                              for (int i = 1; i < 15; i++)
+                                  if (Math.abs(Math.log(F[i] / hz)) < Math.abs(Math.log(F[n] / hz))) n = i;
+                              eq.setBandLevel(b, (short) Math.max(r[0], Math.min(r[1], (int) (g[n] * 100))));
+                          }
+                          eq.setEnabled(on);
+                      }
+                  } catch (Exception e) { status = "Hata: " + e.getMessage(); }
+                  try { bass.setStrength((short) Math.min(1000, fx[0] * 7)); bass.setEnabled(on && fx[0] > 0); } catch (Exception e) {}
+                  try { loud.setTargetGain(fx[1] * 12); loud.setEnabled(on && fx[1] > 0); } catch (Exception e) {}
+                  try { virt.setStrength((short) Math.min(1000, fx[6] * 7)); virt.setEnabled(on && fx[6] > 0); } catch (Exception e) {}
+              }
+
+              void play(final int mode) {
+                  music = mode;
+                  if (mode == 0) return;
+                  new Thread(() -> {
+                      int rate = 44100;
+                      AudioTrack t = new AudioTrack(AudioManager.STREAM_MUSIC, rate, AudioFormat.CHANNEL_OUT_STEREO,
+                          AudioFormat.ENCODING_PCM_16BIT, 32768, AudioTrack.MODE_STREAM);
+                      t.play();
+                      short[] out = new short[2048];
+                      float[] past = new float[rate];
+                      Random rnd = new Random();
+                      double[] root = {55, 43.65, 65.4, 49};
+                      int[] arp = {4, 5, 6, 8, 10, 12, 16, 12};
+                      long n = 0;
+                      double phase = 0;
+                      while (music == mode) {
+                          for (int k = 0; k < out.length; k += 2, n++) {
+                              double s = (double) n / rate, v;
+                              if (mode == 2) {
+                                  phase += 2 * Math.PI * 20 * Math.pow(800, (s % 15) / 15) / rate;
+                                  v = 0.3 * Math.sin(phase);
+                              } else {
+                                  double beat = s % 0.46875, eighth = s % 0.234375, r = root[(int) (s / 1.875) % 4];
+                                  double kick = Math.sin(2 * Math.PI * (48 * beat - 5 * Math.exp(-beat * 25))) * Math.exp(-beat * 8);
+                                  double noise = rnd.nextDouble() * 2 - 1;
+                                  double snare = (int) (s / 0.46875) % 2 == 1 ? noise * Math.exp(-beat * 18) : 0;
+                                  double low = Math.sin(2 * Math.PI * r * 2 * s) * (1 - Math.exp(-beat * 10));
+                                  double lead = Math.sin(2 * Math.PI * r * arp[(int) (s / 0.1171875) % 8] * s) * Math.exp(-eighth * 8);
+                                  double hat = noise * Math.exp(-eighth * 45);
+                                  v = kick * 0.35 + snare * 0.15 + low * 0.15 + lead * 0.15 + hat * 0.08;
+                              }
+                              int at = (int) (n % rate);
+                              float d = past[(at + rate * 7 / 10) % rate];
+                              past[at] = (float) (v + d * Math.min(0.8, 0.55 * f(5)));
+                              float hall = past[(at + rate - 2200) % rate] + past[(at + rate - 4900) % rate]
+                                      + past[(at + rate - 8400) % rate];
+                              double wet = (v + d * f(5) + hall * 0.4 * f(7)) / (1 + 0.25 * (f(5) + f(7)));
+                              double side = past[(at + rate - 700) % rate] * f(6) * 0.8;
+                              double pan = Math.sin(s * 2) * Math.min(1, 0.65 * f(6));
+                              out[k] = clip((wet + side) * (1 - pan));
+                              out[k + 1] = clip((wet - side) * (1 + pan));
+                          }
+                          t.write(out, 0, out.length);
+                      }
+                      t.release();
+                  }).start();
+              }
+
+              static short clip(double v) { return (short) (Math.max(-1, Math.min(1, v)) * 24000); }
+          }
+          EOF
+
+          cat > app/src/main/java/com/tv/eq/MainActivity.java <<'EOF'
+          package com.tv.eq;
+          import android.app.Activity;
+          import android.content.*;
+          import android.media.projection.MediaProjectionManager;
+          import android.graphics.*;
+          import android.os.*;
+          import android.view.*;
+          import android.widget.*;
+
+          public class MainActivity extends Activity {
+              Engine e;
+              LinearLayout body;
+              int tab;
+              final Button[] top = new Button[6];
+
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  e = Engine.get(this);
+                  if (Build.VERSION.SDK_INT >= 33)
+                      requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+                  EqService.start(this);
+                  LinearLayout root = new LinearLayout(this), tabs = new LinearLayout(this);
+                  root.setOrientation(1);
+                  root.setBackgroundResource(R.drawable.arka);
+                  root.setPadding(30, 20, 30, 20);
+                  for (int i = 0; i < 6; i++) {
+                      final int n = i;
+                      top[i] = button(v -> {
+                          if (n == 0) { e.on = !e.on; if (!e.on) e.play(0); e.apply(); }
+                          else if (n == 4) e.play((e.music + 1) % 3);
+                          else if (n == 5) capture();
+                          else tab = n - 1;
+                          refresh(n == 0 || n >= 4 ? -1 : n);
+                      });
+                      tabs.addView(top[i], new LinearLayout.LayoutParams(0, -2, 1));
+                  }
+                  root.addView(tabs);
+                  body = new LinearLayout(this);
+                  root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
+                  setContentView(root);
+                  refresh(-1);
+                  if (b == null) intro();
+              }
+
+              void intro() {
+                  final FrameLayout box = new FrameLayout(this);
+                  box.setBackgroundColor(Color.BLACK);
+                  VideoView v = new VideoView(this);
+                  box.addView(v, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+                  addContentView(box, new ViewGroup.LayoutParams(-1, -1));
+                  Runnable end = () -> {
+                      if (box.getParent() == null) return;
+                      v.stopPlayback();
+                      ((ViewGroup) box.getParent()).removeView(box);
+                      top[1].requestFocus();
+                  };
+                  v.setVideoURI(android.net.Uri.parse("android.resource://" + getPackageName() + "/" + R.raw.acilis));
+                  v.setOnCompletionListener(m -> end.run());
+                  v.setOnErrorListener((m, a, c) -> { end.run(); return true; });
+                  v.setOnKeyListener((w, k, ev) -> {
+                      if (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_DPAD_CENTER) { end.run(); return true; }
+                      return false;
+                  });
+                  box.setOnClickListener(w -> end.run());
+                  v.setOnTouchListener((w, m) -> { end.run(); return true; });
+                  v.start();
+                  v.requestFocus();
+              }
+
+              void capture() {
+                  if (Capture.running) { Capture.running = false; return; }
+                  if (Build.VERSION.SDK_INT < 29) { Toast.makeText(this, "Android 10 gerekli", 1).show(); return; }
+                  if (checkSelfPermission("android.permission.RECORD_AUDIO") != 0) {
+                      requestPermissions(new String[]{"android.permission.RECORD_AUDIO"}, 2);
+                      return;
+                  }
+                  MediaProjectionManager m = getSystemService(MediaProjectionManager.class);
+                  startActivityForResult(m.createScreenCaptureIntent(), 3);
+              }
+
+              protected void onActivityResult(int req, int result, Intent data) {
+                  if (req != 3 || result != RESULT_OK) return;
+                  startForegroundService(new Intent(this, Capture.class).putExtra("data", data));
+                  Capture.running = true;
+                  refresh(-1);
+              }
+
+              protected void onStop() { super.onStop(); e.play(0); }
+
+              Button button(View.OnClickListener l) {
+                  Button b = new Button(this);
+                  b.setTextColor(Color.WHITE);
+                  b.setOnClickListener(l);
+                  b.setOnFocusChangeListener((v, f) -> { v.setScaleX(f ? 1.08f : 1); v.setScaleY(f ? 1.15f : 1); });
+                  return b;
+              }
+
+              void paint(Button b, String s, boolean active) {
+                  b.setText(s);
+                  b.setBackgroundColor(active ? 0xFFD50000 : 0xFF3A0C10);
+              }
+
+              void refresh(int keep) {
+                  String[] names = {e.on ? "⏻ AÇIK" : "⏻ KAPALI", "HAZIR", "BENİM", "EFEKTLER",
+                      e.music == 0 ? "MÜZİK" : e.music == 1 ? "♫ MÜZİK" : "TARAMA", "YOUTUBE FX"};
+                  for (int i = 0; i < 6; i++) paint(top[i], names[i], i == 0 ? e.on : i == 4 ? e.music > 0 : i == 5 ? Capture.running : i == tab + 1);
+                  if (keep == -1 && body.getChildCount() > 0) return;
+                  body.removeAllViews();
+                  if (tab == 1) {
+                      body.addView(new Bars(this), new LinearLayout.LayoutParams(-1, -1));
+                      return;
+                  }
+                  if (tab == 2) {
+                      LinearLayout list = new LinearLayout(this);
+                      list.setOrientation(1);
+                      for (int i = 0; i < 8; i++) {
+                          final int n = i;
+                          final TextView t = new TextView(this);
+                          t.setTextColor(Color.WHITE);
+                          t.setTextSize(16);
+                          t.setText(Engine.FX[i] + "  " + e.fx[i]);
+                          SeekBar bar = new SeekBar(this);
+                          bar.setMax(150);
+                          bar.setKeyProgressIncrement(10);
+                          bar.setProgress(e.fx[i]);
+                          bar.getProgressDrawable().setTint(0xFFFF1744);
+                          bar.getThumb().setTint(0xFFFF5252);
+                          bar.setOnFocusChangeListener((v, f) -> t.setTextColor(f ? 0xFFFF5252 : Color.WHITE));
+                          bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                              public void onProgressChanged(SeekBar b, int p, boolean user) {
+                                  e.fx[n] = p;
+                                  t.setText(Engine.FX[n] + "  " + p);
+                                  e.apply();
+                              }
+                              public void onStartTrackingTouch(SeekBar b) {}
+                              public void onStopTrackingTouch(SeekBar b) {}
+                          });
+                          list.addView(t);
+                          list.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+                      }
+                      ScrollView scroll = new ScrollView(this);
+                      scroll.addView(list);
+                      body.addView(scroll, new LinearLayout.LayoutParams(-1, -1));
+                      return;
+                  }
+                  GridLayout grid = new GridLayout(this);
+                  grid.setColumnCount(4);
+                  String[] items = Engine.PRESETS;
+                  Button[] all = new Button[items.length];
+                  int width = (getResources().getDisplayMetrics().widthPixels - 60) / 4 - 16;
+                  for (int i = 0; i < items.length; i++) {
+                      final int n = i;
+                      all[i] = button(v -> {
+                          e.preset = n;
+                          e.apply();
+                          for (int k = 0; k < all.length; k++) paint(all[k], items[k], e.preset == k);
+                      });
+                      paint(all[i], items[i], e.preset == i);
+                      GridLayout.LayoutParams p = new GridLayout.LayoutParams();
+                      p.width = width;
+                      p.setMargins(8, 24, 8, 0);
+                      grid.addView(all[i], p);
+                  }
+                  body.addView(grid);
+              }
+
+              class Bars extends View {
+                  final Paint p = new Paint(1);
+                  int band;
+
+                  Bars(Context c) { super(c); setFocusable(true); }
+
+                  void set(int db) {
+                      if (e.preset >= 0) {
+                          for (int i = 0; i < 15; i++) e.mine[i] = e.gain(i);
+                          e.preset = -1;
+                      }
+                      e.mine[band] = Math.max(-12, Math.min(12, db));
+                      e.apply();
+                      invalidate();
+                  }
+
+                  public boolean onKeyDown(int k, KeyEvent ev) {
+                      if (k == KeyEvent.KEYCODE_DPAD_LEFT) band = (band + 14) % 15;
+                      else if (k == KeyEvent.KEYCODE_DPAD_RIGHT) band = (band + 1) % 15;
+                      else if (k == KeyEvent.KEYCODE_DPAD_UP) set(e.gain(band) + 1);
+                      else if (k == KeyEvent.KEYCODE_DPAD_DOWN) set(e.gain(band) - 1);
+                      else if (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER) top[2].requestFocus();
+                      else return super.onKeyDown(k, ev);
+                      invalidate();
+                      return true;
+                  }
+
+                  public boolean onTouchEvent(MotionEvent m) {
+                      band = Math.max(0, Math.min(14, (int) (m.getX() * 15 / getWidth())));
+                      set(Math.round((getHeight() * 0.5f - m.getY()) / (getHeight() * 0.35f) * 12));
+                      return true;
+                  }
+
+                  protected void onDraw(Canvas c) {
+                      float h = getHeight(), col = getWidth() / 15f, mid = h * 0.5f, range = h * 0.35f;
+                      p.setTextAlign(Paint.Align.CENTER);
+                      p.setTextSize(h * 0.045f);
+                      for (int i = 0; i < 15; i++) {
+                          float x = i * col + col / 2, y = mid - e.gain(i) * range / 12;
+                          boolean sel = i == band && isFocused();
+                          p.setColor(0xFF3A0C10);
+                          c.drawRect(x - col * 0.2f, mid - range, x + col * 0.2f, mid + range, p);
+                          p.setColor(sel ? 0xFFFF5252 : 0xFFB71C1C);
+                          c.drawRect(x - col * 0.2f, y, x + col * 0.2f, mid + range, p);
+                          p.setColor(sel ? Color.WHITE : 0xFFFF8A80);
+                          c.drawCircle(x, y, col * 0.15f, p);
+                          int f = Engine.F[i];
+                          c.drawText(f < 1000 ? "" + f : f / 1000f + "k", x, h * 0.93f, p);
+                          c.drawText("" + e.gain(i), x, h * 0.1f, p);
+                      }
+                      c.drawText(e.status, getWidth() / 2f, h * 0.99f, p);
+                  }
+              }
+          }
+          EOF
+
+      - name: Yakalama servisi
+        run: |
+          cat > app/src/main/java/com/tv/eq/Capture.java <<'EOF'
+          package com.tv.eq;
+          import android.app.*;
+          import android.content.*;
+          import android.media.*;
+          import android.media.projection.*;
+          import android.os.*;
+
+          public class Capture extends Service {
+              static volatile boolean running;
+              public IBinder onBind(Intent i) { return null; }
+
+              public int onStartCommand(Intent i, int flags, int id) {
+                  if (Build.VERSION.SDK_INT < 29 || i == null) return START_NOT_STICKY;
+                  getSystemService(NotificationManager.class).createNotificationChannel(
+                      new NotificationChannel("fx", "Efekt", NotificationManager.IMPORTANCE_LOW));
+                  startForeground(2, new Notification.Builder(this, "fx").setContentTitle("Yankı açık")
+                      .setSmallIcon(android.R.drawable.ic_btn_speak_now).build());
+                  try {
+                      MediaProjection mp = getSystemService(MediaProjectionManager.class)
+                          .getMediaProjection(Activity.RESULT_OK, i.getParcelableExtra("data"));
+                      AudioFormat in = new AudioFormat.Builder().setSampleRate(44100)
+                          .setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_IN_STEREO).build();
+                      AudioRecord rec = new AudioRecord.Builder().setAudioFormat(in).setBufferSizeInBytes(32768)
+                          .setAudioPlaybackCaptureConfig(new AudioPlaybackCaptureConfiguration.Builder(mp)
+                              .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                              .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                              .excludeUid(android.os.Process.myUid()).build()).build();
+                      AudioTrack out = new AudioTrack(AudioManager.STREAM_MUSIC, 44100, AudioFormat.CHANNEL_OUT_STEREO,
+                          AudioFormat.ENCODING_PCM_16BIT, 16384, AudioTrack.MODE_STREAM);
+                      running = true;
+                      new Thread(() -> run(mp, rec, out)).start();
+                  } catch (Exception e) { running = false; stopSelf(); }
+                  return START_NOT_STICKY;
+              }
+
+              void run(MediaProjection mp, AudioRecord rec, AudioTrack out) {
+                  Engine e = Engine.get(this);
+                  short[] a = new short[1024];
+                  int len = 88200, p = 0;
+                  float[] buf = new float[len];
+                  rec.startRecording();
+                  out.play();
+                  while (running) {
+                      int n = rec.read(a, 0, a.length);
+                      if (n <= 0) continue;
+                      float echo = e.on ? e.f(5) : 0, hall = e.on ? e.f(7) : 0, wide = e.on ? e.f(6) : 0;
+                      for (int k = 0; k < n; k++, p = (p + 1) % len) {
+                          float d = buf[(p + len - 26460) % len];
+                          float h = buf[(p + len - 4400) % len] + buf[(p + len - 9800) % len] + buf[(p + len - 16800) % len];
+                          float w = buf[(p + len - 1400) % len] * wide * 0.6f * (k % 2 == 0 ? 1 : -1);
+                          buf[p] = a[k] + d * Math.min(0.75f, 0.5f * echo);
+                          float v = (d * echo * 0.7f + h * hall * 0.25f + w) * 0.8f;
+                          a[k] = (short) Math.max(-32768, Math.min(32767, v));
+                      }
+                      out.write(a, 0, n);
+                  }
+                  rec.release();
+                  out.release();
+                  mp.stop();
+                  stopSelf();
+              }
+          }
+          EOF
+
+      - name: Resim ve video
+        run: |
+          mkdir -p app/src/main/res/raw app/src/main/res/drawable-nodpi
+          cp acilis.mp4 app/src/main/res/raw/
+          cp arka.jpg icon.png app/src/main/res/drawable-nodpi/
+
+      - name: APK derle
+        run: gradle :app:assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tv-ekolayzir-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
