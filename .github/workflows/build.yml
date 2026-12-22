@@ -34,8 +34,8 @@ jobs:
                   applicationId 'com.tv.eq'
                   minSdk 23
                   targetSdk 33
-                  versionCode 8
-                  versionName '0.8'
+                  versionCode 11
+                  versionName '1.1'
               }
               compileOptions { encoding 'UTF-8' }
           }
@@ -46,13 +46,15 @@ jobs:
               <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
               <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"/>
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
               <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
               <uses-feature android:name="android.software.leanback" android:required="false"/>
               <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
-              <application android:label="TV Ekolayzir" android:icon="@drawable/icon" android:banner="@drawable/icon">
+              <application android:usesCleartextTraffic="true" android:label="TV Ekolayzir" android:icon="@drawable/icon" android:banner="@drawable/icon">
                   <activity android:name=".MainActivity" android:exported="true"
-                      android:screenOrientation="landscape"
+                      
                       android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN"/>
@@ -99,10 +101,30 @@ jobs:
                   } else b = new Notification.Builder(this);
                   startForeground(1, b.setContentTitle("Ekolayzır çalışıyor")
                       .setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
+                      .addAction(0, "Sinema", act(10)).addAction(0, "Gece", act(13)).addAction(0, "Aç/Kapat", act(-1))
                       .setContentIntent(PendingIntent.getActivity(this, 0,
                           new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE)).build());
-                  Engine.get(this).apply();
+                  final Engine e = Engine.get(this);
+                  int m = i == null ? -2 : i.getIntExtra("m", -2);
+                  if (m == -1) { e.on = !e.on; e.apply(); }
+                  else if (m >= 0) e.mode(m);
+                  else e.apply();
+                  if (!started) {
+                      started = true;
+                      Web.start(e);
+                      e.main.post(new Runnable() {
+                          public void run() {
+                              e.tick(EqService.this);
+                              e.main.postDelayed(this, 5000);
+                          }
+                      });
+                  }
                   return START_STICKY;
+              }
+              static boolean started;
+              PendingIntent act(int m) {
+                  return PendingIntent.getService(this, m + 2, new Intent(this, EqService.class).putExtra("m", m),
+                      PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
               }
           }
           EOF
@@ -114,10 +136,12 @@ jobs:
           import android.media.audiofx.*;
           import android.os.Build;
           import java.util.Random;
+          import java.util.Calendar;
+          import android.app.usage.*;
 
           class Engine {
               static final int[] F = {25,40,63,100,160,250,400,630,1000,1600,2500,4000,6300,10000,16000};
-              static final String[] PRESETS = {"Düz","Rock","Pop","Caz","Klasik","Dans","Hip Hop","Film","Oyun","Haber"};
+              static final String[] PRESETS = {"Düz","Rock","Pop","Caz","Klasik","Dans","Hip Hop","Film","Oyun","Haber","SİNEMA","DİZİ","MAÇ","GECE"};
               static final int[][] CURVES = {
                   {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
                   {5,5,4,3,1,-1,-2,-1,1,2,3,4,5,5,4},
@@ -128,9 +152,19 @@ jobs:
                   {7,7,6,5,3,1,0,-1,0,1,1,2,3,3,2},
                   {5,6,5,3,1,-1,-1,0,2,3,3,2,2,3,3},
                   {4,4,3,1,0,-1,0,1,2,3,4,5,4,3,2},
-                  {-8,-6,-4,-2,0,1,2,3,4,4,4,3,1,-1,-3}};
+                  {-8,-6,-4,-2,0,1,2,3,4,4,4,3,1,-1,-3},
+                  {5,6,5,3,1,-1,-1,0,1,2,3,3,3,4,3},
+                  {0,0,0,0,0,0,0,1,2,3,3,2,1,1,0},
+                  {2,3,3,2,0,-1,0,1,2,3,3,3,2,2,1},
+                  {-6,-5,-4,-2,0,0,0,1,2,2,2,1,0,-1,-2}};
+              static final int[][] MODES = {
+                  {50,30,0,0,100,0,60,0,20,0},
+                  {0,30,0,0,100,0,0,0,60,40},
+                  {30,50,0,0,100,0,70,0,40,30},
+                  {0,0,0,60,100,0,0,0,50,80}};
               static final String[] FX = {"Güçlü Bas","Ses Yükseltici","Konuşma Netliği","Gece Modu","Koruma",
-                  "Yankı (test)","360 (test)","Konser (test)"};
+                  "Yankı (test)","360 (test)","Konser (test)",
+                  "Diyalog","Ani Ses Dengeleyici"};
 
               static Engine instance;
               static Engine get(Context c) {
@@ -140,7 +174,7 @@ jobs:
 
               final SharedPreferences save;
               final int[] mine = new int[15];
-              final int[] fx = new int[8];
+              final int[] fx = new int[10];
               Virtualizer virt;
               float f(int i) { return fx[i] / 100f; }
               int preset, pos;
@@ -154,11 +188,12 @@ jobs:
 
               Engine(Context c) {
                   save = c.getSharedPreferences("eq", 0);
+                  am = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
                   on = save.getBoolean("on", true);
                   preset = save.getInt("preset", 0);
                   pos = save.getInt("pos", 0);
                   for (int i = 0; i < 15; i++) mine[i] = save.getInt("b" + i, 0);
-                  for (int i = 0; i < 8; i++) fx[i] = save.getInt("v" + i, i == 4 ? 100 : 0);
+                  for (int i = 0; i < 10; i++) fx[i] = save.getInt("v" + i, i == 4 ? 100 : 0);
                   if (Build.VERSION.SDK_INT >= 28) {
                       try {
                           dp = new DynamicsProcessing(0, 0, new DynamicsProcessing.Config.Builder(
@@ -180,12 +215,13 @@ jobs:
               void apply() {
                   SharedPreferences.Editor s = save.edit().putBoolean("on", on).putInt("preset", preset).putInt("pos", pos);
                   for (int i = 0; i < 15; i++) s.putInt("b" + i, mine[i]);
-                  for (int i = 0; i < 8; i++) s.putInt("v" + i, fx[i]);
+                  for (int i = 0; i < 10; i++) s.putInt("v" + i, fx[i]);
                   s.apply();
                   float[] g = new float[15];
                   float max = 0;
                   for (int i = 0; i < 15; i++) {
-                      g[i] = gain(i) + (i >= 7 && i <= 11 ? 8 * f(2) : 0) - (i < 4 ? 6 * f(2) : 0) + (i < 5 ? 10 * f(0) : 0);
+                      g[i] = gain(i) + (i >= 7 && i <= 11 ? 8 * f(2) : 0) - (i < 4 ? 6 * f(2) : 0) + (i < 5 ? 10 * f(0) : 0)
+                          + (i >= 7 && i <= 11 ? 10 * f(8) : 0) - (i < 5 ? 8 * f(8) : 0) - (i > 12 ? 4 * f(8) : 0);
                       max = Math.max(max, g[i]);
                   }
                   for (int i = 0; i < 15; i++) g[i] -= max * 0.25f * f(4);
@@ -195,8 +231,9 @@ jobs:
                               float top = i == 14 ? 20000 : (float) Math.sqrt((double) F[i] * F[i + 1]);
                               dp.setPreEqBandAllChannelsTo(i, new DynamicsProcessing.EqBand(true, top, g[i]));
                           }
-                          dp.setLimiterAllChannelsTo(new DynamicsProcessing.Limiter(true, fx[3] > 0 || fx[4] > 0, 0, 1f, 60f,
-                              fx[3] > 0 ? 1 + 5 * f(3) : 10f, -1 - 18 * f(3), 8 * f(3)));
+                          dp.setLimiterAllChannelsTo(new DynamicsProcessing.Limiter(true, fx[3] > 0 || fx[4] > 0 || fx[9] > 0, 0, 1f, 60f,
+                              fx[3] > 0 || fx[9] > 0 ? 1 + 5 * Math.max(f(3), f(9)) : 10f,
+                              -1 - 18 * Math.max(f(3), f(9)), 8 * Math.max(f(3), f(9))));
                           dp.setInputGainbyChannel(0, Math.min(0, pos) * 0.8f);
                           dp.setInputGainbyChannel(1, -Math.max(0, pos) * 0.8f);
                           dp.setEnabled(on);
@@ -215,6 +252,48 @@ jobs:
                   try { bass.setStrength((short) Math.min(1000, fx[0] * 7)); bass.setEnabled(on && fx[0] > 0); } catch (Exception e) {}
                   try { loud.setTargetGain(fx[1] * 12); loud.setEnabled(on && fx[1] > 0); } catch (Exception e) {}
                   try { virt.setStrength((short) Math.min(1000, fx[6] * 7)); virt.setEnabled(on && fx[6] > 0); } catch (Exception e) {}
+              }
+
+              final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+              final Runnable sleep = () -> { on = false; play(0); apply(); };
+              String lastApp = "";
+              boolean night;
+
+              AudioManager am;
+              void volume(int v) {
+                  am.adjustStreamVolume(AudioManager.STREAM_MUSIC, v == 1 ? AudioManager.ADJUST_RAISE
+                      : v == 0 ? AudioManager.ADJUST_LOWER : AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI);
+              }
+
+              void mode(int n) {
+                  if (n >= 10) System.arraycopy(MODES[n - 10], 0, fx, 0, 10);
+                  else if (preset >= 10) for (int k = 0; k < 10; k++) fx[k] = k == 4 ? 100 : 0;
+                  preset = n;
+                  apply();
+              }
+
+              void timer(int min) {
+                  main.removeCallbacks(sleep);
+                  if (min > 0) main.postDelayed(sleep, min * 60000L);
+              }
+
+              void tick(Context c) {
+                  int h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
+                  boolean now = save.getBoolean("auto", false) && (h >= 23 || h < 7);
+                  if (now != night) { night = now; mode(now ? 13 : 0); }
+                  if (!save.getBoolean("apps", false)) return;
+                  long t = System.currentTimeMillis();
+                  UsageEvents ev = c.getSystemService(UsageStatsManager.class).queryEvents(t - 15000, t);
+                  UsageEvents.Event x = new UsageEvents.Event();
+                  String pkg = null;
+                  while (ev != null && ev.hasNextEvent()) {
+                      ev.getNextEvent(x);
+                      if (x.getEventType() == 1) pkg = x.getPackageName();
+                  }
+                  if (pkg == null || pkg.equals(lastApp)) return;
+                  lastApp = pkg;
+                  if (pkg.contains("netflix")) mode(10);
+                  else if (pkg.contains("youtube")) mode(11);
               }
 
               void play(final int mode) {
@@ -282,8 +361,9 @@ jobs:
           public class MainActivity extends Activity {
               Engine e;
               LinearLayout body;
-              int tab;
-              final Button[] top = new Button[6];
+              static int tab;
+              boolean tall() { return getResources().getConfiguration().orientation == 1; }
+              final Button[] top = new Button[8];
 
               protected void onCreate(Bundle b) {
                   super.onCreate(b);
@@ -293,20 +373,24 @@ jobs:
                   EqService.start(this);
                   LinearLayout root = new LinearLayout(this), tabs = new LinearLayout(this);
                   root.setOrientation(1);
-                  root.setBackgroundResource(R.drawable.arka);
+                  if (tall()) root.setBackgroundColor(0xFF120305);
+                  else root.setBackgroundResource(R.drawable.arka);
                   root.setPadding(30, 20, 30, 20);
-                  for (int i = 0; i < 6; i++) {
+                  for (int i = 0; i < 8; i++) {
                       final int n = i;
                       top[i] = button(v -> {
                           if (n == 0) { e.on = !e.on; if (!e.on) e.play(0); e.apply(); }
                           else if (n == 4) e.play((e.music + 1) % 3);
                           else if (n == 5) capture();
-                          else tab = n - 1;
-                          refresh(n == 0 || n >= 4 ? -1 : n);
+                          else tab = n == 6 ? 3 : n == 7 ? 4 : n - 1;
+                          refresh(n == 0 || n == 4 || n == 5 ? -1 : n);
                       });
-                      tabs.addView(top[i], new LinearLayout.LayoutParams(0, -2, 1));
+                      tabs.addView(top[i], tall() ? new LinearLayout.LayoutParams(-2, -2) : new LinearLayout.LayoutParams(0, -2, 1));
                   }
-                  root.addView(tabs);
+                  HorizontalScrollView strip = new HorizontalScrollView(this);
+                  strip.setFillViewport(true);
+                  strip.addView(tabs);
+                  root.addView(strip);
                   body = new LinearLayout(this);
                   root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
                   setContentView(root);
@@ -339,6 +423,96 @@ jobs:
                   v.requestFocus();
               }
 
+              void remote() {
+                  LinearLayout list = new LinearLayout(this);
+                  list.setOrientation(1);
+                  final EditText ip = field(list, "TV IP adresi (örn. 192.168.1.20)", "ip");
+                  final EditText pin = field(list, "TV'deki 4 haneli kod", "tvpin");
+                  GridLayout grid = new GridLayout(this);
+                  int cols = tall() ? 2 : 4;
+                  grid.setColumnCount(cols);
+                  java.util.List<String[]> keys = new java.util.ArrayList<>();
+                  keys.add(new String[]{"SES +", "v=1"});
+                  keys.add(new String[]{"SES −", "v=0"});
+                  keys.add(new String[]{"SESSİZ", "v=2"});
+                  keys.add(new String[]{"EQ AÇ/KAPAT", "p=0"});
+                  keys.add(new String[]{"UYKU 30 dk", "t=30"});
+                  for (int i = 0; i < Engine.PRESETS.length; i++) keys.add(new String[]{Engine.PRESETS[i], "m=" + i});
+                  for (final String[] key : keys) {
+                      Button b = button(v -> {
+                          final String host = ip.getText().toString().trim(), code = pin.getText().toString().trim();
+                          e.save.edit().putString("ip", host).putString("tvpin", code).apply();
+                          new Thread(() -> {
+                              try {
+                                  java.net.HttpURLConnection c = (java.net.HttpURLConnection)
+                                      new java.net.URL("http://" + host + ":8080/" + code + "?" + key[1]).openConnection();
+                                  c.setConnectTimeout(3000);
+                                  c.setReadTimeout(3000);
+                                  c.getResponseCode();
+                                  c.disconnect();
+                              } catch (Exception x) {
+                                  runOnUiThread(() -> Toast.makeText(this, "TV'ye ulaşılamadı: IP ve kodu kontrol et", 0).show());
+                              }
+                          }).start();
+                      });
+                      paint(b, key[0], false);
+                      GridLayout.LayoutParams p = new GridLayout.LayoutParams();
+                      p.width = (getResources().getDisplayMetrics().widthPixels - 60) / cols - 16;
+                      p.setMargins(8, 8, 8, 0);
+                      grid.addView(b, p);
+                  }
+                  list.addView(grid);
+                  ScrollView sv = new ScrollView(this);
+                  sv.addView(list);
+                  body.addView(sv, new LinearLayout.LayoutParams(-1, -1));
+              }
+
+              EditText field(LinearLayout list, String hint, String key) {
+                  EditText t = new EditText(this);
+                  t.setHint(hint);
+                  t.setHintTextColor(0xFFBB8888);
+                  t.setTextColor(Color.WHITE);
+                  t.setSingleLine();
+                  t.setText(e.save.getString(key, ""));
+                  list.addView(t, new LinearLayout.LayoutParams(-1, -2));
+                  return t;
+              }
+
+              void settings() {
+                  LinearLayout list = new LinearLayout(this);
+                  list.setOrientation(1);
+                  final String[] t = {"Uyku: 30 dk", "Uyku: 60 dk", "Uyku: kapalı", "Otomatik gece (23-07)", "Uygulama profili"};
+                  final Button[] all = new Button[5];
+                  for (int i = 0; i < 5; i++) {
+                      final int n = i;
+                      all[i] = button(v -> {
+                          if (n < 3) {
+                              e.timer(n == 0 ? 30 : n == 1 ? 60 : 0);
+                              Toast.makeText(this, t[n], 0).show();
+                              return;
+                          }
+                          String key = n == 3 ? "auto" : "apps";
+                          boolean value = !e.save.getBoolean(key, false);
+                          e.save.edit().putBoolean(key, value).apply();
+                          paint(all[n], t[n], value);
+                          if (n == 4 && value) {
+                              try { startActivity(new Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS)); }
+                              catch (Exception x) { Toast.makeText(this, "Bu cihazda izin ekranı yok", 1).show(); }
+                          }
+                      });
+                      paint(all[i], t[i], n > 2 && e.save.getBoolean(n == 3 ? "auto" : "apps", false));
+                      list.addView(all[i]);
+                  }
+                  TextView info = new TextView(this);
+                  info.setTextColor(Color.WHITE);
+                  info.setTextSize(20);
+                  info.setText("Kumanda bilgisi (IP ve sondaki 4 haneli kod):\n" + Web.address(e));
+                  list.addView(info);
+                  ScrollView sv = new ScrollView(this);
+                  sv.addView(list);
+                  body.addView(sv, new LinearLayout.LayoutParams(-1, -1));
+              }
+
               void capture() {
                   if (Capture.running) { Capture.running = false; return; }
                   if (Build.VERSION.SDK_INT < 29) { Toast.makeText(this, "Android 10 gerekli", 1).show(); return; }
@@ -363,21 +537,31 @@ jobs:
                   Button b = new Button(this);
                   b.setTextColor(Color.WHITE);
                   b.setOnClickListener(l);
-                  b.setOnFocusChangeListener((v, f) -> { v.setScaleX(f ? 1.08f : 1); v.setScaleY(f ? 1.15f : 1); });
+                  b.setOnFocusChangeListener((v, f) -> { v.animate().scaleX(f ? 1.1f : 1).scaleY(f ? 1.2f : 1).setDuration(150).start(); });
                   return b;
               }
 
               void paint(Button b, String s, boolean active) {
                   b.setText(s);
-                  b.setBackgroundColor(active ? 0xFFD50000 : 0xFF3A0C10);
+                  android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable(
+                      android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                      active ? new int[]{0xFFFF1744, 0xFF8E0000} : new int[]{0xCC4A1016, 0xCC240507});
+                  g.setCornerRadius(24);
+                  if (active) g.setStroke(3, 0xFFFF8A80);
+                  b.setBackground(g);
               }
 
               void refresh(int keep) {
                   String[] names = {e.on ? "⏻ AÇIK" : "⏻ KAPALI", "HAZIR", "BENİM", "EFEKTLER",
-                      e.music == 0 ? "MÜZİK" : e.music == 1 ? "♫ MÜZİK" : "TARAMA", "YOUTUBE FX"};
-                  for (int i = 0; i < 6; i++) paint(top[i], names[i], i == 0 ? e.on : i == 4 ? e.music > 0 : i == 5 ? Capture.running : i == tab + 1);
+                      e.music == 0 ? "MÜZİK" : e.music == 1 ? "♫ MÜZİK" : "TARAMA", "YOUTUBE FX", "AYARLAR", "KUMANDA"};
+                  for (int i = 0; i < 8; i++) paint(top[i], names[i], i == 0 ? e.on : i == 4 ? e.music > 0 : i == 5 ? Capture.running : i == 6 ? tab == 3 : i == 7 ? tab == 4 : i == tab + 1);
                   if (keep == -1 && body.getChildCount() > 0) return;
                   body.removeAllViews();
+                  body.setAlpha(0);
+                  body.setTranslationX(200);
+                  body.animate().alpha(1).translationX(0).setDuration(350).start();
+                  if (tab == 3) { settings(); return; }
+                  if (tab == 4) { remote(); return; }
                   if (tab == 1) {
                       LinearLayout col = new LinearLayout(this), slots = new LinearLayout(this);
                       col.setOrientation(1);
@@ -402,6 +586,7 @@ jobs:
                               }
                           });
                           paint(btn, (write ? "KAYDET " : "YÜKLE ") + slot, !write);
+                          if (tall()) btn.setTextSize(10);
                           slots.addView(btn, new LinearLayout.LayoutParams(0, -2, 1));
                       }
                       col.addView(slots);
@@ -432,7 +617,7 @@ jobs:
                   if (tab == 2) {
                       LinearLayout list = new LinearLayout(this);
                       list.setOrientation(1);
-                      for (int i = 0; i < 8; i++) {
+                      for (int i = 0; i < 10; i++) {
                           final int n = i;
                           final TextView t = new TextView(this);
                           t.setTextColor(Color.WHITE);
@@ -463,29 +648,32 @@ jobs:
                       return;
                   }
                   GridLayout grid = new GridLayout(this);
-                  grid.setColumnCount(4);
+                  final int cols = tall() ? 2 : 4;
+                  grid.setColumnCount(cols);
                   String[] items = Engine.PRESETS;
                   Button[] all = new Button[items.length];
-                  int width = (getResources().getDisplayMetrics().widthPixels - 60) / 4 - 16;
+                  int width = (getResources().getDisplayMetrics().widthPixels - 60) / cols - 16;
                   for (int i = 0; i < items.length; i++) {
                       final int n = i;
                       all[i] = button(v -> {
-                          e.preset = n;
-                          e.apply();
+                          e.mode(n);
                           for (int k = 0; k < all.length; k++) paint(all[k], items[k], e.preset == k);
                       });
                       paint(all[i], items[i], e.preset == i);
                       GridLayout.LayoutParams p = new GridLayout.LayoutParams();
                       p.width = width;
-                      p.setMargins(8, 24, 8, 0);
+                      p.setMargins(8, 8, 8, 0);
                       grid.addView(all[i], p);
                   }
-                  body.addView(grid);
+                  ScrollView sv = new ScrollView(this);
+                  sv.addView(grid);
+                  body.addView(sv, new LinearLayout.LayoutParams(-1, -1));
               }
 
               class Bars extends View {
                   final Paint p = new Paint(1);
                   int band;
+                  final float[] shown = new float[15];
 
                   Bars(Context c) { super(c); setFocusable(true); }
 
@@ -519,9 +707,11 @@ jobs:
                   protected void onDraw(Canvas c) {
                       float h = getHeight(), col = getWidth() / 15f, mid = h * 0.5f, range = h * 0.35f;
                       p.setTextAlign(Paint.Align.CENTER);
-                      p.setTextSize(h * 0.045f);
+                      p.setTextSize(Math.min(h * 0.045f, col * 0.38f));
                       for (int i = 0; i < 15; i++) {
-                          float x = i * col + col / 2, y = mid - e.gain(i) * range / 12;
+                          shown[i] += (e.gain(i) - shown[i]) * 0.25f;
+                          if (Math.abs(e.gain(i) - shown[i]) > 0.05f) postInvalidateOnAnimation();
+                          float x = i * col + col / 2, y = mid - shown[i] * range / 12;
                           boolean sel = i == band && isFocused();
                           p.setColor(0xFF3A0C10);
                           c.drawRect(x - col * 0.2f, mid - range, x + col * 0.2f, mid + range, p);
@@ -611,6 +801,78 @@ jobs:
           mkdir -p app/src/main/res/raw app/src/main/res/drawable-nodpi
           cp acilis.mp4 app/src/main/res/raw/
           cp arka.jpg icon.png app/src/main/res/drawable-nodpi/
+
+      - name: Telefon kumandasi
+        run: |
+          cat > app/src/main/java/com/tv/eq/Web.java <<'EOF'
+          package com.tv.eq;
+          import java.io.*;
+          import java.net.*;
+          import java.util.*;
+
+          class Web {
+              static int pin(Engine e) {
+                  int p = e.save.getInt("pin", 0);
+                  if (p == 0) {
+                      p = 1000 + new Random().nextInt(9000);
+                      e.save.edit().putInt("pin", p).apply();
+                  }
+                  return p;
+              }
+
+              static String address(Engine e) {
+                  try {
+                      for (NetworkInterface n : Collections.list(NetworkInterface.getNetworkInterfaces()))
+                          for (InetAddress a : Collections.list(n.getInetAddresses()))
+                              if (a instanceof Inet4Address && a.isSiteLocalAddress())
+                                  return "http://" + a.getHostAddress() + ":8080/" + pin(e);
+                  } catch (Exception x) {}
+                  return "Wi-Fi bağlantısı bulunamadı";
+              }
+
+              static void start(final Engine e) {
+                  final String key = "/" + pin(e);
+                  new Thread(() -> {
+                      try (ServerSocket server = new ServerSocket(8080)) {
+                          while (true) {
+                              try (Socket s = server.accept()) {
+                                  s.setSoTimeout(3000);
+                                  String line = new BufferedReader(new InputStreamReader(s.getInputStream())).readLine();
+                                  if (line == null || !line.startsWith("GET " + key)) continue;
+                                  String[] q = line.split(" ")[1].split("[?=]");
+                                  if (q.length == 3) {
+                                      final int v = Integer.parseInt(q[2]);
+                                      final String c = q[1];
+                                      e.main.post(() -> {
+                                          if (c.equals("m") && v >= 0 && v < 14) e.mode(v);
+                                          else if (c.equals("p")) { e.on = !e.on; e.apply(); }
+                                          else if (c.equals("t")) e.timer(v);
+                                          else if (c.equals("v")) e.volume(v);
+                                      });
+                                  }
+                                  StringBuilder h = new StringBuilder("<meta name=viewport content='width=device-width'>"
+                                      + "<body style='background:#120305;font-family:sans-serif;text-align:center'>"
+                                      + "<style>a{display:inline-block;width:42%;margin:2%;padding:18px 0;border-radius:14px;"
+                                      + "background:#b71c1c;color:#fff;text-decoration:none}a:active{background:#ff5252}</style>");
+                                  h.append(link(key, "p=0", "AÇ / KAPAT")).append(link(key, "t=30", "UYKU 30 dk"));
+                                  for (int i = 0; i < Engine.PRESETS.length; i++)
+                                      h.append(link(key, "m=" + i, Engine.PRESETS[i]));
+                                  byte[] body = h.toString().getBytes("UTF-8");
+                                  OutputStream o = s.getOutputStream();
+                                  o.write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: "
+                                      + body.length + "\r\nConnection: close\r\n\r\n").getBytes());
+                                  o.write(body);
+                              } catch (Exception x) {}
+                          }
+                      } catch (Exception x) {}
+                  }).start();
+              }
+
+              static String link(String key, String q, String text) {
+                  return "<a href='" + key + "?" + q + "'>" + text + "</a>";
+              }
+          }
+          EOF
 
       - name: APK derle
         run: gradle :app:assembleDebug
