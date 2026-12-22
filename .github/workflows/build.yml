@@ -34,8 +34,8 @@ jobs:
                   applicationId 'com.tv.eq'
                   minSdk 23
                   targetSdk 33
-                  versionCode 6
-                  versionName '0.6'
+                  versionCode 8
+                  versionName '0.8'
               }
               compileOptions { encoding 'UTF-8' }
           }
@@ -143,7 +143,7 @@ jobs:
               final int[] fx = new int[8];
               Virtualizer virt;
               float f(int i) { return fx[i] / 100f; }
-              int preset;
+              int preset, pos;
               boolean on;
               volatile int music;
               String status = "Sistem sesine bağlandı";
@@ -156,6 +156,7 @@ jobs:
                   save = c.getSharedPreferences("eq", 0);
                   on = save.getBoolean("on", true);
                   preset = save.getInt("preset", 0);
+                  pos = save.getInt("pos", 0);
                   for (int i = 0; i < 15; i++) mine[i] = save.getInt("b" + i, 0);
                   for (int i = 0; i < 8; i++) fx[i] = save.getInt("v" + i, i == 4 ? 100 : 0);
                   if (Build.VERSION.SDK_INT >= 28) {
@@ -177,7 +178,7 @@ jobs:
               int gain(int i) { return preset < 0 ? mine[i] : CURVES[preset][i]; }
 
               void apply() {
-                  SharedPreferences.Editor s = save.edit().putBoolean("on", on).putInt("preset", preset);
+                  SharedPreferences.Editor s = save.edit().putBoolean("on", on).putInt("preset", preset).putInt("pos", pos);
                   for (int i = 0; i < 15; i++) s.putInt("b" + i, mine[i]);
                   for (int i = 0; i < 8; i++) s.putInt("v" + i, fx[i]);
                   s.apply();
@@ -196,6 +197,8 @@ jobs:
                           }
                           dp.setLimiterAllChannelsTo(new DynamicsProcessing.Limiter(true, fx[3] > 0 || fx[4] > 0, 0, 1f, 60f,
                               fx[3] > 0 ? 1 + 5 * f(3) : 10f, -1 - 18 * f(3), 8 * f(3)));
+                          dp.setInputGainbyChannel(0, Math.min(0, pos) * 0.8f);
+                          dp.setInputGainbyChannel(1, -Math.max(0, pos) * 0.8f);
                           dp.setEnabled(on);
                       } else if (eq != null) {
                           short[] r = eq.getBandLevelRange();
@@ -376,7 +379,54 @@ jobs:
                   if (keep == -1 && body.getChildCount() > 0) return;
                   body.removeAllViews();
                   if (tab == 1) {
-                      body.addView(new Bars(this), new LinearLayout.LayoutParams(-1, -1));
+                      LinearLayout col = new LinearLayout(this), slots = new LinearLayout(this);
+                      col.setOrientation(1);
+                      final Bars bars = new Bars(this);
+                      for (int i = 0; i < 6; i++) {
+                          final int slot = i % 3 + 1;
+                          final boolean write = i < 3;
+                          Button btn = button(v -> {
+                              if (write) {
+                                  StringBuilder sb = new StringBuilder();
+                                  for (int k = 0; k < 15; k++) sb.append(e.gain(k)).append(',');
+                                  e.save.edit().putString("slot" + slot, sb.toString()).apply();
+                                  Toast.makeText(this, "Kayıt " + slot + " kaydedildi", 0).show();
+                              } else {
+                                  String saved = e.save.getString("slot" + slot, null);
+                                  if (saved == null) { Toast.makeText(this, "Kayıt " + slot + " boş", 0).show(); return; }
+                                  String[] parts = saved.split(",");
+                                  for (int k = 0; k < 15; k++) e.mine[k] = Integer.parseInt(parts[k]);
+                                  e.preset = -1;
+                                  e.apply();
+                                  bars.invalidate();
+                              }
+                          });
+                          paint(btn, (write ? "KAYDET " : "YÜKLE ") + slot, !write);
+                          slots.addView(btn, new LinearLayout.LayoutParams(0, -2, 1));
+                      }
+                      col.addView(slots);
+                      final TextView where = new TextView(this);
+                      where.setTextColor(Color.WHITE);
+                      where.setGravity(Gravity.CENTER);
+                      SeekBar seat = new SeekBar(this);
+                      seat.setMax(20);
+                      seat.setKeyProgressIncrement(1);
+                      seat.setProgress(e.pos + 10);
+                      seat.getThumb().setTint(0xFFFF5252);
+                      where.setText("Oturduğun yer (sol ← orta → sağ): " + e.pos);
+                      seat.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                          public void onProgressChanged(SeekBar sb, int p, boolean user) {
+                              e.pos = p - 10;
+                              where.setText("Oturduğun yer (sol ← orta → sağ): " + e.pos);
+                              e.apply();
+                          }
+                          public void onStartTrackingTouch(SeekBar sb) {}
+                          public void onStopTrackingTouch(SeekBar sb) {}
+                      });
+                      col.addView(where);
+                      col.addView(seat, new LinearLayout.LayoutParams(-1, -2));
+                      col.addView(bars, new LinearLayout.LayoutParams(-1, 0, 1));
+                      body.addView(col, new LinearLayout.LayoutParams(-1, -1));
                       return;
                   }
                   if (tab == 2) {
