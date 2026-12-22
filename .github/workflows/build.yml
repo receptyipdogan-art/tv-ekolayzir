@@ -393,4 +393,19 @@ jobs:
                           p.setColor(sel ? Color.WHITE : 0xFFFF8A80);
                           c.drawCircle(x, y, col * 0.15f, p);
                           int f = Engine.F[i];
-                          c.drawText(f < 1000 ? "" + f : f / 1000f 
+                          c.drawText(f < 1000 ? "" + f : f / 1000f + "k", x, h * 0.93f, p);
+                          c.drawText("" + e.gain(i), x, h * 0.1f, p);
+                      }
+                      c.drawText(e.status, getWidth() / 2f, h * 0.99f, p);
+                  }
+              }
+          }
+          EOF
+
+      - name: APK derle
+        run: gradle :app:assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tv-ekolayzir-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
