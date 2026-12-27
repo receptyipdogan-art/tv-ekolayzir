@@ -34,8 +34,8 @@ jobs:
                   applicationId 'com.tv.eq'
                   minSdk 23
                   targetSdk 33
-                  versionCode 15
-                  versionName '1.5'
+                  versionCode 16
+                  versionName '1.6'
               }
               compileOptions { encoding 'UTF-8' }
           }
@@ -164,7 +164,8 @@ jobs:
                   {0,0,0,60,0,0,0,0,50,80}};
               static final String[] FX = {"Güçlü Bas","Ses Yükseltici","Konuşma Netliği","Gece Modu","Koruma",
                   "Yankı (test)","360 (test)","Konser (test)",
-                  "Diyalog","Ani Ses Dengeleyici"};
+                  "Diyalog","Ani Ses Dengeleyici",
+                  "Tiz Parlaklık","Sıcak Ses","Derin Bas","Vokal Azalt"};
 
               static Engine instance;
               static Engine get(Context c) {
@@ -174,7 +175,7 @@ jobs:
 
               final SharedPreferences save;
               final int[] mine = new int[15];
-              final int[] fx = new int[10];
+              final int[] fx = new int[14];
               Virtualizer virt;
               float f(int i) { return fx[i] / 100f; }
               int preset, pos;
@@ -193,7 +194,7 @@ jobs:
                   preset = save.getInt("preset", 0);
                   pos = save.getInt("pos", 0);
                   for (int i = 0; i < 15; i++) mine[i] = save.getInt("b" + i, 0);
-                  for (int i = 0; i < 10; i++) fx[i] = save.getInt("v" + i, 0);
+                  for (int i = 0; i < 14; i++) fx[i] = save.getInt("v" + i, 0);
                   if (Build.VERSION.SDK_INT >= 28) {
                       try {
                           dp = new DynamicsProcessing(0, 0, new DynamicsProcessing.Config.Builder(
@@ -216,7 +217,7 @@ jobs:
               void apply() {
                   SharedPreferences.Editor s = save.edit().putBoolean("on", on).putInt("preset", preset).putInt("pos", pos);
                   for (int i = 0; i < 15; i++) s.putInt("b" + i, mine[i]);
-                  for (int i = 0; i < 10; i++) s.putInt("v" + i, fx[i]);
+                  for (int i = 0; i < 14; i++) s.putInt("v" + i, fx[i]);
                   s.apply();
                   if (save.getBoolean("live", false)) {
                       main.removeCallbacks(push);
@@ -226,7 +227,9 @@ jobs:
                   float max = 0;
                   for (int i = 0; i < 15; i++) {
                       g[i] = gain(i) + (i >= 7 && i <= 11 ? 8 * f(2) : 0) - (i < 4 ? 6 * f(2) : 0) + (i < 5 ? 10 * f(0) : 0)
-                          + (i >= 7 && i <= 11 ? 10 * f(8) : 0) - (i < 5 ? 8 * f(8) : 0) - (i > 12 ? 4 * f(8) : 0);
+                          + (i >= 7 && i <= 11 ? 10 * f(8) : 0) - (i < 5 ? 8 * f(8) : 0) - (i > 12 ? 4 * f(8) : 0)
+                          + (i >= 12 ? 8 * f(10) : 0) + (i >= 4 && i <= 6 ? 6 * f(11) : 0)
+                          + (i < 3 ? 12 * f(12) : 0) - (i >= 7 && i <= 11 ? 8 * f(13) : 0);
                       max = Math.max(max, g[i]);
                   }
                   for (int i = 0; i < 15; i++) g[i] -= max * 0.25f * f(4);
@@ -271,7 +274,7 @@ jobs:
               }
 
               void resetFx() {
-                  for (int k = 0; k < 10; k++) fx[k] = 0;
+                  for (int k = 0; k < 14; k++) fx[k] = 0;
               }
 
               String csv() {
@@ -291,20 +294,20 @@ jobs:
               String state() {
                   StringBuilder sb = new StringBuilder();
                   sb.append(on ? 1 : 0).append(',').append(preset).append(',').append(pos).append(',').append(csv());
-                  for (int k = 0; k < 10; k++) sb.append(fx[k]).append(',');
+                  for (int k = 0; k < 14; k++) sb.append(fx[k]).append(',');
                   return sb.toString();
               }
 
               void receive(String list) {
                   String[] t = list.split(",");
-                  int[] n = new int[28];
-                  for (int k = 0; k < 28; k++) n[k] = Integer.parseInt(t[k]);
+                  int[] n = new int[32];
+                  for (int k = 0; k < 32; k++) n[k] = Integer.parseInt(t[k]);
                   on = n[0] == 1;
                   preset = Math.max(-1, Math.min(13, n[1]));
                   pos = Math.max(-10, Math.min(10, n[2]));
                   if (preset < 0)
                       for (int k = 0; k < 15; k++) mine[k] = Math.max(-12, Math.min(12, n[3 + k]));
-                  for (int k = 0; k < 10; k++) fx[k] = Math.max(0, Math.min(150, n[18 + k]));
+                  for (int k = 0; k < 14; k++) fx[k] = Math.max(0, Math.min(150, n[18 + k]));
                   apply();
               }
 
@@ -329,6 +332,25 @@ jobs:
                   lastSent = now;
                   send("a=" + now, null);
               };
+
+              interface Reply { void got(String text); }
+              Runnable changed;
+
+              void fetch(final Reply reply) {
+                  final String host = save.getString("ip", ""), code = save.getString("tvpin", "");
+                  new Thread(() -> {
+                      try {
+                          java.net.HttpURLConnection c = (java.net.HttpURLConnection)
+                              new java.net.URL("http://" + host + ":8080/" + code + "?g=1").openConnection();
+                          c.setConnectTimeout(3000);
+                          c.setReadTimeout(3000);
+                          final String text = new java.io.BufferedReader(
+                              new java.io.InputStreamReader(c.getInputStream())).readLine();
+                          c.disconnect();
+                          if (text != null) main.post(() -> reply.got(text));
+                      } catch (Exception x) {}
+                  }).start();
+              }
 
               void send(final String query, final Runnable failed) {
                   final String host = save.getString("ip", ""), code = save.getString("tvpin", "");
@@ -443,6 +465,17 @@ jobs:
               Engine e;
               LinearLayout body;
               static int tab;
+              Toast notice;
+              protected void onResume() {
+                  super.onResume();
+                  e.changed = () -> {
+                      refresh(1);
+                      if (notice != null) notice.cancel();
+                      notice = Toast.makeText(this, "Telefondan: " + (e.preset < 0 ? "Kendi ayarın" : Engine.PRESETS[e.preset]), 0);
+                      notice.show();
+                  };
+                  refresh(1);
+              }
               boolean tall() { return getResources().getConfiguration().orientation == 1; }
               final Button[] top = new Button[8];
 
@@ -514,13 +547,35 @@ jobs:
                   keys.add(new String[]{"TV OTO GECE", "x=2"});
                   keys.add(new String[]{"TV PROFİL", "x=3"});
                   for (int i = 0; i < Engine.PRESETS.length; i++) keys.add(new String[]{Engine.PRESETS[i], "m=" + i});
+                  final java.util.Map<String, Button> shown = new java.util.HashMap<>();
+                  final TextView status = new TextView(this);
+                  status.setTextColor(Color.WHITE);
+                  status.setTextSize(18);
+                  list.addView(status);
+                  final Runnable sync = () -> e.fetch(state -> {
+                      String[] t = state.split(",");
+                      if (t.length < 32) return;
+                      boolean on = t[0].equals("1");
+                      int preset = Integer.parseInt(t[1]);
+                      for (int i = 0; i < Engine.PRESETS.length; i++)
+                          paint(shown.get("m=" + i), Engine.PRESETS[i], preset == i);
+                      paint(shown.get("p=0"), on ? "EQ AÇIK" : "EQ KAPALI", on);
+                      status.setText("TV'de: " + (preset < 0 ? "Kendi ayarın" : Engine.PRESETS[preset]));
+                      if (e.save.getBoolean("live", false)) {
+                          e.receive(state);
+                          e.lastSent = e.state();
+                          refresh(-1);
+                      }
+                  });
                   for (final String[] key : keys) {
                       Button b = button(v -> {
                           final String host = ip.getText().toString().trim(), code = pin.getText().toString().trim();
                           e.save.edit().putString("ip", host).putString("tvpin", code).apply();
                           e.send(key[1], () -> Toast.makeText(this, "TV'ye ulaşılamadı: IP ve kodu kontrol et", 0).show());
+                          e.main.postDelayed(sync, 500);
                       });
                       paint(b, key[0], false);
+                      shown.put(key[1], b);
                       GridLayout.LayoutParams p = new GridLayout.LayoutParams();
                       p.width = (getResources().getDisplayMetrics().widthPixels - 60) / cols - 16;
                       p.setMargins(8, 8, 8, 0);
@@ -534,15 +589,15 @@ jobs:
                           .putString("tvpin", pin.getText().toString().trim()).putBoolean("live", value).apply();
                       paint(live, "CANLI KONTROL (telefon → TV)", value);
                       if (value) {
-                          e.lastSent = "";
-                          e.apply();
-                      }
+                          sync.run();
+                                                }
                   });
                   list.addView(live);
                   list.addView(grid);
                   ScrollView sv = new ScrollView(this);
                   sv.addView(list);
                   body.addView(sv, new LinearLayout.LayoutParams(-1, -1));
+                  sync.run();
               }
 
               EditText field(LinearLayout list, String hint, String key) {
@@ -609,7 +664,7 @@ jobs:
                   refresh(-1);
               }
 
-              protected void onStop() { super.onStop(); e.play(0); }
+              protected void onStop() { super.onStop(); e.changed = null; e.play(0); }
 
               Button button(View.OnClickListener l) {
                   Button b = new Button(this);
@@ -690,7 +745,7 @@ jobs:
                   if (tab == 2) {
                       LinearLayout list = new LinearLayout(this);
                       list.setOrientation(1);
-                      for (int i = 0; i < 10; i++) {
+                      for (int i = 0; i < 14; i++) {
                           final int n = i;
                           final TextView t = new TextView(this);
                           t.setTextColor(Color.WHITE);
@@ -917,7 +972,7 @@ jobs:
                                       final String c = q[1], val = q[2];
                                       e.main.post(() -> {
                                           try {
-                                              if (c.equals("a")) { e.receive(val); return; }
+                                              if (c.equals("a")) { e.receive(val); if (e.changed != null) e.changed.run(); return; }
                                               int v = Integer.parseInt(val);
                                               if (c.equals("m") && v >= 0 && v < 14) e.mode(v);
                                               else if (c.equals("p")) { e.on = !e.on; e.apply(); }
@@ -925,6 +980,7 @@ jobs:
                                               else if (c.equals("v")) e.volume(v);
                                               else if (c.equals("s")) e.load(v);
                                               else if (c.equals("x")) e.extra(v);
+                                              if (!c.equals("g") && e.changed != null) e.changed.run();
                                           } catch (Exception x) {}
                                       });
                                   }
@@ -935,7 +991,7 @@ jobs:
                                   h.append(link(key, "p=0", "AÇ / KAPAT")).append(link(key, "t=30", "UYKU 30 dk"));
                                   for (int i = 0; i < Engine.PRESETS.length; i++)
                                       h.append(link(key, "m=" + i, Engine.PRESETS[i]));
-                                  byte[] body = h.toString().getBytes("UTF-8");
+                                  byte[] body = (line.contains("?g=") ? e.state() : h.toString()).getBytes("UTF-8");
                                   OutputStream o = s.getOutputStream();
                                   o.write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: "
                                       + body.length + "\r\nConnection: close\r\n\r\n").getBytes());
